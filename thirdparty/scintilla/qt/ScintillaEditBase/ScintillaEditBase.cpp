@@ -36,7 +36,7 @@ using namespace Scintilla;
 using namespace Scintilla::Internal;
 
 ScintillaEditBase::ScintillaEditBase(QWidget *parent)
-: QAbstractScrollArea(parent), sqt(new ScintillaQt(this)), preeditPos(-1), wheelDelta(0)
+: QAbstractScrollArea(parent), sqt(new ScintillaQt(this)), wheelDelta(0)
 {
 	time.start();
 
@@ -549,7 +549,7 @@ void ScintillaEditBase::inputMethodEvent(QInputMethodEvent *event)
 	}
 
 	sqt->view.imeCaretBlockOverride = false;
-	preeditPos = -1; // reset not to interrupt Qt::ImCursorRectangle.
+	preeditPos = preeditEnd = Scintilla::InvalidPosition;
 
 	const int rpLength = event->replacementLength();
 	if (rpLength != 0) {
@@ -574,23 +574,18 @@ void ScintillaEditBase::inputMethodEvent(QInputMethodEvent *event)
 			sqt->InsertCharacter(std::string_view(oneChar.data(), oneChar.length()), CharacterSource::DirectInput);
 			i += ucWidth;
 		}
+	}
 
-	} else if (!event->preeditString().isEmpty()) {
+	if (!event->preeditString().isEmpty()) {
 		const QString preeditStr = event->preeditString();
 		const int preeditStrLen = preeditStr.length();
-		if (preeditStrLen == 0) {
-			sqt->ShowCaretAtCurrentPosition();
-			return;
-		}
 
 		if (initialCompose)
 			sqt->ClearBeforeTentativeStart();
 		sqt->pdoc->TentativeStart(); // TentativeActive() from now on.
 
-		// Fix candidate window position at the start of preeditString.
-		preeditPos = sqt->CurrentPosition();
-
 		std::vector<int> imeIndicator = MapImeIndicators(event);
+		Scintilla::Position preeditBytes = 0;
 
 		for (int i = 0; i < preeditStrLen;) {
 			const int ucWidth = preeditStr.at(i).isHighSurrogate() ? 2 : 1;
@@ -601,8 +596,12 @@ void ScintillaEditBase::inputMethodEvent(QInputMethodEvent *event)
 			sqt->InsertCharacter(std::string_view(oneChar.data(), oneCharLen), CharacterSource::TentativeInput);
 
 			sqt->DrawImeIndicator(imeIndicator[i], oneCharLen);
+			preeditBytes += oneCharLen;
 			i += ucWidth;
 		}
+
+		preeditEnd = sqt->CurrentPosition();
+		preeditPos = preeditEnd - preeditBytes;
 
 		// Move IME carets.
 		const int imeCaretPos = GetImeCaretPos(event);
@@ -627,8 +626,13 @@ void ScintillaEditBase::inputMethodEvent(QInputMethodEvent *event)
 
 QVariant ScintillaEditBase::inputMethodQuery(Qt::InputMethodQuery query) const
 {
+	constexpr Scintilla::Position contextLength = 1024;
 	const Scintilla::Position pos = send(SCI_GETCURRENTPOS);
 	const Scintilla::Position line = send(SCI_LINEFROMPOSITION, pos);
+	const bool composing = preeditPos >= 0 && sqt->pdoc->TentativeActive();
+	// Qt's Cocoa input context adds the preedit text to the surrounding text itself.
+	const Scintilla::Position cursor = composing ? preeditPos : pos;
+	const Scintilla::Position afterCursor = composing ? preeditEnd : pos;
 
 	switch (query) {
 #if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
@@ -636,8 +640,7 @@ QVariant ScintillaEditBase::inputMethodQuery(Qt::InputMethodQuery query) const
 		// ImMicroFocus. Its the same value (2) and same description.
 		case Qt::ImCursorRectangle:
 		{
-			const Scintilla::Position startPos = (preeditPos >= 0) ? preeditPos : pos;
-			const Point pt = sqt->LocationFromPosition(startPos);
+			const Point pt = sqt->LocationFromPosition(cursor);
 			const int width = static_cast<int>(send(SCI_GETCARETWIDTH));
 			const int height = static_cast<int>(send(SCI_TEXTHEIGHT, line));
 			return QRectF(pt.x, pt.y, width, height).toRect();
@@ -645,8 +648,7 @@ QVariant ScintillaEditBase::inputMethodQuery(Qt::InputMethodQuery query) const
 #else
 		case Qt::ImMicroFocus:
 		{
-			const Scintilla::Position startPos = (preeditPos >= 0) ? preeditPos : pos;
-			const Point pt = sqt->LocationFromPosition(startPos);
+			const Point pt = sqt->LocationFromPosition(cursor);
 			const int width = static_cast<int>(send(SCI_GETCARETWIDTH));
 			const int height = static_cast<int>(send(SCI_TEXTHEIGHT, line));
 			return QRect(pt.x, pt.y, width, height);
@@ -665,17 +667,39 @@ QVariant ScintillaEditBase::inputMethodQuery(Qt::InputMethodQuery query) const
 		}
 
 		case Qt::ImCursorPosition:
+			return static_cast<int>(sqt->pdoc->CountUTF16(sqt->pdoc->ParaUp(cursor), cursor));
+
+		case Qt::ImAbsolutePosition:
+			return static_cast<int>(sqt->pdoc->CountUTF16(0, cursor));
+
+		case Qt::ImAnchorPosition:
 		{
-			const Scintilla::Position paraStart = sqt->pdoc->ParaUp(pos);
-			return static_cast<int>(sqt->pdoc->CountUTF16(paraStart, pos));
+			const Scintilla::Position paraStart = sqt->pdoc->ParaUp(cursor);
+			const Scintilla::Position anchor = composing ? cursor : send(SCI_GETANCHOR);
+			return static_cast<int>(anchor < paraStart ? -sqt->pdoc->CountUTF16(anchor, paraStart) :
+				sqt->pdoc->CountUTF16(paraStart, anchor));
+		}
+
+		case Qt::ImTextBeforeCursor:
+		{
+			const Scintilla::Position start = sqt->pdoc->GetRelativePosition(cursor, -contextLength);
+			return sqt->StringFromDocument(sqt->RangeText(
+				start == Scintilla::InvalidPosition ? 0 : start, cursor));
+		}
+
+		case Qt::ImTextAfterCursor:
+		{
+			const Scintilla::Position end = sqt->pdoc->GetRelativePosition(afterCursor, contextLength);
+			return sqt->StringFromDocument(sqt->RangeText(afterCursor,
+				end == Scintilla::InvalidPosition ? sqt->pdoc->Length() : end));
 		}
 
 		case Qt::ImSurroundingText:
 		{
-			const Scintilla::Position paraStart = sqt->pdoc->ParaUp(pos);
-			const Scintilla::Position paraEnd = sqt->pdoc->ParaDown(pos);
-			const std::string buffer = sqt->RangeText(paraStart, paraEnd);
-			return sqt->StringFromDocument(buffer.c_str());
+			const Scintilla::Position paraStart = sqt->pdoc->ParaUp(cursor);
+			const Scintilla::Position paraEnd = sqt->pdoc->ParaDown(afterCursor);
+			return sqt->StringFromDocument(sqt->RangeText(paraStart, cursor)) +
+				sqt->StringFromDocument(sqt->RangeText(afterCursor, paraEnd));
 		}
 
 		case Qt::ImCurrentSelection:

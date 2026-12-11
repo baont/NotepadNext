@@ -145,7 +145,7 @@ private:
 	void StartDrag() override;
 	Scintilla::CharacterSet CharacterSetOfDocument() const;
 	const char *CharacterSetIDOfDocument() const;
-	QString StringFromDocument(const char *s) const;
+	QString StringFromDocument(std::string_view text) const;
 	QByteArray BytesForDocument(const QString &text) const;
 	std::unique_ptr<CaseFolder> CaseFolderForEncoding() override;
 	std::string CaseMapString(const std::string &s, CaseMapping caseMapping) override;

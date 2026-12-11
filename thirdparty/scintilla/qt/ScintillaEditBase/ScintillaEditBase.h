@@ -156,8 +156,8 @@ private:
 
 	QElapsedTimer time;
 
-	Scintilla::Position preeditPos;
-	QString preeditString;
+	Scintilla::Position preeditPos = Scintilla::InvalidPosition;
+	Scintilla::Position preeditEnd = Scintilla::InvalidPosition;
 
 	int wheelDelta;
 

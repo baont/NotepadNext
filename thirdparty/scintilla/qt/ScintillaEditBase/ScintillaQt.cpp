@@ -555,14 +555,15 @@ const char *ScintillaQt::CharacterSetIDOfDocument() const
 	return CharacterSetID(CharacterSetOfDocument());
 }
 
-QString ScintillaQt::StringFromDocument(const char *s) const
+QString ScintillaQt::StringFromDocument(std::string_view text) const
 {
+	const auto length = static_cast<int>(text.size());
 	if (IsUnicodeMode()) {
-		return QString::fromUtf8(s);
+		return QString::fromUtf8(text.data(), length);
 	} else {
 		QTextCodec *codec = QTextCodec::codecForName(
 				CharacterSetID(CharacterSetOfDocument()));
-		return codec->toUnicode(s);
+		return codec->toUnicode(text.data(), length);
 	}
 }
 
